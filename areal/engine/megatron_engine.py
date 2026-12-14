@@ -370,6 +370,7 @@ class MegatronEngine(TrainEngine):
         self.lr_scheduler = None
         self.bridge = None
         self._frozen_mtp_state = None
+        self._awex_adapter = None
         self.process_group_initialized = False
         self._initialized = False
         self.rollout_engine: InferenceEngine | None = None
