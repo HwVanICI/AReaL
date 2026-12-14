@@ -1073,7 +1073,7 @@ class MegatronEngine(TrainEngine):
             )
             architectures = getattr(hf_config, "architectures", None) or []
             if "BailingMoeV3ForCausalLM" in architectures:
-                if self.mcore_config.enable_mtp:
+                if getattr(self.mcore_config, "enable_mtp", False):
                     raise ValueError(
                         "BailingMoeV3 mbridge does not support enable_mtp; "
                         "the first open-source implementation intentionally "
