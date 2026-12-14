@@ -8,21 +8,21 @@ tokenizer_path: ${actor.path}
 
 cluster:
   n_nodes: 1
-  n_gpus_per_node: 16
-  fileroot:  /data/efs/hanieh/test
+  n_gpus_per_node: 8
+  fileroot: /tmp/areal/experiments
   name_resolve:
-    type: ray
-    ray_actor_name: ray_kv_store
+    type: nfs
+    nfs_record_root: /tmp/areal/name_resolve
 
 
 scheduler:
-  type: ray
+  type: null
 
 actor:
-  backend: megatron:d1p4t4c1
+  backend: "fsdp:d8p1t1"
   experiment_name: ${experiment_name}
   trial_name: ${trial_name}
-  path: /data/efs/models/Qwen3.6-27B
+  path: Qwen/Qwen3-1.7B
   init_from_scratch: false
   gradient_checkpointing: true
   dtype: bfloat16
@@ -43,63 +43,21 @@ actor:
       gpu: 1
       mem: 32
       cmd: python3 -m areal.infra.rpc.rpc_server
-      env_vars: 
-        AREAL_PROXY_WARN_ONCE: "1" # Avoid warning spamming
-        NCCL_TIMEOUT: 600
-        PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
-        TASK_QUEUE_ENABLE: "2"
-        HCCL_EXEC_TIMEOUT: "7200"
-        HCCL_OP_EXPANSION_MODE: "AIV"
-        ACL_DEVICE_SYNC_TIMEOUT: "7200"
-        HCCL_EVENT_TIMEOUT: "7300"
-        HCCL_ASYNC_ERROR_HANDLING: "0"
-        ACL_STREAM_TIMEOUT: "7300000"
-        HCCL_CONNECT_TIMEOUT: "7200"
-        PYTORCH_NPU_ALLOC_CONF: "expandable_segments:True"
-        TORCH_COMPILE_DISABLE: "1"
-        OMP_PROC_BIND: "false"
-        OMP_NUM_THREADS: "10"
-        AWEX_USE_BATCH_SEND_RECV: "0"  
-  megatron:
-    bridge_type: megatron-bridge
-    # pipeline_model_parallel_layout: Et*14|t*10|t*11|t*10L
-    # pipeline_model_parallel_layout: Et*8|t*7|t*8|t*7|t*8|t*7L
-    # Et*3|t|t*3|tL
-    # num_layers_in_first_pipeline_stage: 2
-    # num_layers_in_last_pipeline_stage: 4
-  mindspeed:
-    swap_optimizer: true
-    use_fused_swiglu: true
-    moe_alltoall_overlap_comm: false
+      env_vars: {}
 
 train_dataset:
   batch_size: 128
   shuffle: true
   pin_memory: true
   num_workers: 4
-  num_dataset_workers: 1
-  scheduling_spec: null
-    # cpu: 1
-    # gpu: 0
-    # mem: 10
-    # port_count: 1
-    # cmd: python3 -m areal.infra.rpc.guard
-  path: /data/efs/g00844519/data/gsm8k
+  path: openai/gsm8k
   type: sft
 
 valid_dataset:
   batch_size: 128
   pin_memory: true
   num_workers: 4
-  num_dataset_workers: 1
-  scheduling_spec: null
-  # scheduling_spec:
-  #   cpu: 1
-  #   gpu: 0
-  #   mem: 10
-  #   port_count: 1
-  #   cmd: python3 -m areal.infra.rpc.guard
-  path: /data/efs/g00844519/data/gsm8k
+  path: openai/gsm8k
   type: sft
 
 # Utilities
