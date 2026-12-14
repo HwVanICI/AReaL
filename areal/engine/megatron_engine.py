@@ -49,7 +49,7 @@ from megatron.core.utils import get_model_config
 from omegaconf import OmegaConf
 from torch import nn
 from torchdata.stateful_dataloader import StatefulDataLoader
-from transformers import PretrainedConfig
+from transformers import AutoConfig, PretrainedConfig
 
 import areal.models.mcore.bailing_moe_bridge  # noqa: F401  # register bridge
 import areal.models.mcore.bailing_v3_bridge  # noqa: F401  # register bridge
@@ -1068,7 +1068,7 @@ class MegatronEngine(TrainEngine):
 
     def _build_hf_mcore_bridge(self):
         if self.bridge_cls == "mbridge":
-            hf_config = PretrainedConfig.from_pretrained(
+            hf_config = AutoConfig.from_pretrained(
                 self.config.path, trust_remote_code=True
             )
             architectures = getattr(hf_config, "architectures", None) or []
