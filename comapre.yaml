@@ -1,0 +1,132 @@
+experiment_name: gsm8k-sft
+trial_name: trial0
+
+seed: 1
+enable_offload: false
+total_train_epochs: 100000
+tokenizer_path: ${actor.path}
+
+cluster:
+  n_nodes: 1
+  n_gpus_per_node: 16
+  fileroot:  /data/efs/hanieh/test
+  name_resolve:
+    type: ray
+    ray_actor_name: ray_kv_store
+
+
+scheduler:
+  type: ray
+
+actor:
+  # backend: megatron:(attn:d1p4t4c8|ffn:d1p4t1e32)
+  backend: megatron:(attn:d1p6t4c4|ffn:d1p6t1e16)
+  experiment_name: ${experiment_name}
+  trial_name: ${trial_name}
+  path:  /sfs_data/bucket-devai/models/GLM-5.3-Flash-BF16
+  init_from_scratch: false
+  gradient_checkpointing: true
+  dtype: bfloat16
+  mb_spec:
+    max_tokens_per_mb: 4096
+  optimizer:
+    type: adam
+    lr: 1e-6
+    weight_decay: 0.1
+    beta1: 0.9
+    beta2: 0.999
+    eps: 1e-5
+    lr_scheduler_type: constant
+    warmup_steps_proportion: 0.0
+    gradient_clipping: 1.0
+  scheduling_spec:
+    - task_type: worker
+      port_count: 2
+      gpu: 1
+      mem: 32
+      cmd: python3 -m areal.infra.rpc.rpc_server
+      env_vars: 
+        AREAL_PROXY_WARN_ONCE: "1" # Avoid warning spamming
+        NCCL_TIMEOUT: 600
+        PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
+        TASK_QUEUE_ENABLE: "2"
+        HCCL_EXEC_TIMEOUT: "7200"
+        HCCL_OP_EXPANSION_MODE: "AIV"
+        ACL_DEVICE_SYNC_TIMEOUT: "7200"
+        HCCL_EVENT_TIMEOUT: "7300"
+        HCCL_ASYNC_ERROR_HANDLING: "0"
+        ACL_STREAM_TIMEOUT: "7300000"
+        HCCL_CONNECT_TIMEOUT: "7200"
+        PYTORCH_NPU_ALLOC_CONF: "expandable_segments:True"
+        TORCH_COMPILE_DISABLE: "1"
+        OMP_PROC_BIND: "false"
+        OMP_NUM_THREADS: "10"
+        AWEX_USE_BATCH_SEND_RECV: "0"  
+  megatron:
+    bridge_type: megatron-bridge
+    # pipeline_model_parallel_layout: Et*14|t*10|t*11|t*10L
+    pipeline_model_parallel_layout: Et*8|t*7|t*8|t*7|t*8|t*7L
+    # Et*3|t|t*3|tL
+    # num_layers_in_first_pipeline_stage: 2
+    # num_layers_in_last_pipeline_stage: 4
+  mindspeed:
+    swap_optimizer: true
+    use_fused_swiglu: true
+    moe_alltoall_overlap_comm: false
+
+
+train_dataset:
+  batch_size: 240
+  shuffle: true
+  pin_memory: true
+  num_workers: 4
+  path: /data/efs/g00844519/data/gsm8k
+  type: sft
+
+valid_dataset:
+  batch_size: 128
+  pin_memory: true
+  num_workers: 4
+  path: /data/efs/g00844519/data/gsm8k
+  type: sft
+
+# Utilities
+saver:
+  experiment_name: ${experiment_name}
+  trial_name: ${trial_name}
+  fileroot: ${cluster.fileroot}
+  freq_epochs: null
+  freq_steps: null
+  freq_secs: null
+
+recover:
+  mode: disabled
+  experiment_name: ${experiment_name}
+  trial_name: ${trial_name}
+  fileroot: ${cluster.fileroot}
+  freq_epochs: null
+  freq_steps: null
+  freq_secs: 3600
+
+evaluator:
+  experiment_name: ${experiment_name}
+  trial_name: ${trial_name}
+  fileroot: ${cluster.fileroot}
+  freq_epochs: null
+  freq_steps: null
+  freq_secs: null
+
+stats_logger:
+  experiment_name: ${experiment_name}
+  trial_name: ${trial_name}
+  fileroot: ${cluster.fileroot}
+  wandb:
+    mode: disabled
+
+  # swanlab:
+  #   project: h00926704
+  #   name: sft_glm_full_gsm8k3_normalized
+  #   mode: cloud
+  #   api_key: MHr2kFFcp5QZLSCPytEeE
+  
+  

@@ -370,7 +370,6 @@ class MegatronEngine(TrainEngine):
         self.lr_scheduler = None
         self.bridge = None
         self._frozen_mtp_state = None
-        self._awex_adapter = None
         self.process_group_initialized = False
         self._initialized = False
         self.rollout_engine: InferenceEngine | None = None
@@ -1715,8 +1714,6 @@ class MegatronEngine(TrainEngine):
         loss_weight_fn: Callable[[dict[str, Any]], torch.Tensor],
     ) -> dict[str, float]:
         self._ensure_ready()
-        if self._awex_adapter is not None:
-            self._awex_adapter.ensure_grad_buffers()
         self.optimizer_zero_grad()
 
         input_batched, _ = self._normalize_batch_input(input_)
