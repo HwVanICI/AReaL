@@ -585,8 +585,8 @@ def packed_context_parallel_forward(
             output = model(**model_kwargs)
     except Exception as e:
         raise RuntimeError(
-            f"Error occurred in packed context parallel forward pass on model {model} "
-            f"with input_ids shape {input_ids.shape} and packed_seq_params {packed_seq_params}."
+            f"Error occurred in packed context parallel forward pass on model "
+            f"{type(model).__name__} with input_ids shape {tuple(input_ids.shape)}."
         ) from e
 
     if return_hidden_states:

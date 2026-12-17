@@ -53,6 +53,7 @@ from transformers import AutoConfig, PretrainedConfig
 
 import areal.models.mcore.bailing_moe_bridge  # noqa: F401  # register bridge
 import areal.models.mcore.bailing_v3_bridge  # noqa: F401  # register bridge
+import areal.models.mcore.bailing_v3_vl_bridge  # noqa: F401  # register VL bridge
 from areal.api import (
     FinetuneSpec,
     InferenceEngine,
@@ -1540,13 +1541,16 @@ class MegatronEngine(TrainEngine):
                 and is_pipeline_last_stage
             )
             has_vision_inputs = any(
-                _is_multi_modal_payload_key(key) for key in mb_input.padded_mb
+                key in ("pixel_values", "image_grid_thw", "video_grid_thw")
+                and mb_input.padded_mb.get(key) is not None
+                and (
+                    not torch.is_tensor(mb_input.padded_mb[key])
+                    or mb_input.padded_mb[key].numel() > 0
+                )
+                for key in mb_input.padded_mb
             )
             if use_chunked_lm_head and not _supports_chunked_lm_head_layout(
                 model_type=self.hf_config.model_type,
-                is_vision_model=self.is_vision_model,
-                use_padded_seq=self.use_padded_seq,
-                use_model_packed_seq=self.use_model_packed_seq,
                 has_vision_inputs=has_vision_inputs,
             ):
                 raise NotImplementedError(
@@ -1555,13 +1559,27 @@ class MegatronEngine(TrainEngine):
                     "THD is supported"
                 )
 
+            is_bailing_vl = (
+                type(getattr(self, "bridge", None)).__name__ == "BailingV3VLBridge"
+                or getattr(self.hf_config, "model_type", None) == "bailing_moe_v3_vl"
+            )
+            text_only_bailing_vl = is_bailing_vl and not has_vision_inputs
             output = packed_context_parallel_forward(
                 model,
                 mb_input.padded_mb,
                 gather_cp_output=not cp_local,
-                is_vision_model=self.is_vision_model,
-                use_padded_seq=self.use_padded_seq,
-                use_model_packed_seq=self.use_model_packed_seq,
+                is_vision_model=(
+                    (self.is_vision_model or is_bailing_vl)
+                    and not text_only_bailing_vl
+                ),
+                use_padded_seq=(
+                    (self.use_padded_seq or is_bailing_vl)
+                    and not text_only_bailing_vl
+                ),
+                use_model_packed_seq=(
+                    (self.use_model_packed_seq or is_bailing_vl)
+                    and not text_only_bailing_vl
+                ),
                 fp32_output=_float16_wrapper_fp32_output(
                     self.mcore_config.enable_chunked_logits,
                     self.dtype,
@@ -3612,8 +3630,45 @@ class MegatronEngine(TrainEngine):
                     f" minimum ({recommended_min_n_mbs}) to avoid pipeline bubbles."
                 )
             return mb_list
-        # Amend position ids (skip for VLM — model computes mRoPE internally)
-        if not self.is_vision_model:
+        # Decide the input route before microbatch splitting and packed metadata
+        # are created. The official VL bridge owns a nested text config, so
+        # self.is_vision_model is not sufficient to identify it. A text-only
+        # VL batch must use the exact text position/packing contract; only a
+        # batch carrying real vision tensors uses the multimodal route.
+        is_bailing_vl = (
+            type(getattr(self, "bridge", None)).__name__ == "BailingV3VLBridge"
+            or getattr(self.hf_config, "model_type", None) == "bailing_moe_v3_vl"
+        )
+        def _nonempty_vision_value(value: Any) -> bool:
+            if value is None:
+                return False
+            if torch.is_tensor(value):
+                return value.numel() > 0
+            try:
+                return len(value) > 0
+            except TypeError:
+                return True
+
+        has_vision_payload = False
+        if is_bailing_vl:
+            for key, value in input_.items():
+                if key in ("pixel_values", "image_grid_thw", "video_grid_thw"):
+                    has_vision_payload = _nonempty_vision_value(value)
+                elif key == "multi_modal_input" and value is not None:
+                    has_vision_payload = any(
+                        _nonempty_vision_value(item.get(vision_key))
+                        for item in value
+                        for vision_key in (
+                            "pixel_values",
+                            "image_grid_thw",
+                            "video_grid_thw",
+                        )
+                        if isinstance(item, dict) and vision_key in item
+                    )
+                if has_vision_payload:
+                    break
+        effective_vision_input = self.is_vision_model or has_vision_payload
+        if not effective_vision_input:
             input_ = amend_position_ids(input_)
         # Split the input into micro-batches
         # NOTE: Here we use 2*pp_size in forward to align logprob precision
@@ -3676,7 +3731,7 @@ class MegatronEngine(TrainEngine):
         # a filtered copy so multimodal references are released from the
         # MicroBatchList without mutating the caller's input dict (which may
         # be reused across forward calls — see save/load round-trip test).
-        if self.is_vision_model:
+        if effective_vision_input:
             for mb, padded_mb in zip(mb_list.mbs, mb_list.padded_mbs):
                 extract_vision_from_multi_modal(mb, padded_mb)
             mb_list.data = {
