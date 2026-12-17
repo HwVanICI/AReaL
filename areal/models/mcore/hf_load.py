@@ -308,7 +308,18 @@ def _merge_kda_fused_weight(
 def _is_bailing_v3_config(hf_config) -> bool:
     """Return whether an HF config selects the Bailing V3 architecture."""
     architectures = getattr(hf_config, "architectures", None) or ()
-    return "BailingMoeV3ForCausalLM" in architectures
+    if any(
+        architecture in architectures
+        for architecture in (
+            "BailingMoeV3ForCausalLM",
+            "BailingMoeV3VLForConditionalGeneration",
+        )
+    ):
+        return True
+    if getattr(hf_config, "model_type", None) in {"bailing_moe_v3", "bailing_hybrid"}:
+        return True
+    text_config = getattr(hf_config, "text_config", None)
+    return getattr(text_config, "model_type", None) in {"bailing_moe_v3", "bailing_hybrid"}
 
 
 def _convert_vision_qkv_hf_to_mcore(

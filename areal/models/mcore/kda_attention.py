@@ -641,8 +641,9 @@ class KimiDeltaAttention(MegatronModule):
                 nn.init.uniform_(self.conv1d.weight, -self.conv_init, self.conv_init)
 
     def _pad_packed_qkv(self, qkv: Tensor, cu_seqlens: Tensor) -> tuple[Tensor, int]:
-        """Pad a packed qkv tensor ``[Total_Seq, Dim]`` into ``[B, Dim, Max_Seq]``."""
+        """Pad a packed qkv tensor to padded form."""
         seqlens = cu_seqlens[1:] - cu_seqlens[:-1]
+        total_tokens = cu_seqlens[-1].item()
         batch_size = len(seqlens)
         max_seqlen = seqlens.max().item()
 

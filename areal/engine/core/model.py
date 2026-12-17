@@ -11,6 +11,7 @@ VALID_VISION_MODELS = [
     "qwen3_vl_moe",
     "qwen3_5",
     "qwen3_5_moe",
+    "bailing_moe_v3_vl",
     "gemma3",
 ]
 # This registry is used to check if a model is a vision model that we have checked it works with AReaL.
@@ -67,6 +68,7 @@ VALID_MOE_MODELS = [
     "qwen3_moe",
     "qwen3_vl_moe",
     "qwen3_5_moe",
+    "bailing_moe_v3_vl",
     "qwen3_5_moe_text",
     "bailing_moe_v2",
     "bailing_moe_linear",
