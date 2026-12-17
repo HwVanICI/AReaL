@@ -459,6 +459,7 @@ def test_forward_callback_preserves_loss_contract(with_count):
     engine = SimpleNamespace(
         _ensure_ready=lambda: None,
         enable_tree_training=False,
+        hf_config=SimpleNamespace(model_type="llama"),
         is_vision_model=False,
         use_padded_seq=False,
         use_model_packed_seq=False,
@@ -559,6 +560,7 @@ def test_mtp_scale_uses_physical_tokens_with_sequence_loss(cp_size, vpp_size):
             for _ in range(vpp_size)
         ],
         enable_tree_training=False,
+        hf_config=SimpleNamespace(model_type="llama"),
         is_vision_model=False,
         use_padded_seq=False,
         use_model_packed_seq=False,
