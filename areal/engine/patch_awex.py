@@ -380,6 +380,85 @@ def _patch_colocate_writer():
     )
 
 
+def _patch_vllm_converter_config():
+    """Normalize Bailing VL's nested text config before AWEX metadata conversion."""
+    try:
+        from awex.converter.sglang_converter import SGlangToHFWeightConverter
+    except Exception:
+        return
+    original_init = getattr(SGlangToHFWeightConverter, "__init__", None)
+    if original_init is None or getattr(
+        original_init, "_areal_bailing_vl_patch", False
+    ):
+        return
+    language_fields = (
+        "vocab_size",
+        "hidden_size",
+        "intermediate_size",
+        "num_hidden_layers",
+        "num_attention_heads",
+        "num_key_value_heads",
+        "head_dim",
+        "attention_dropout",
+        "max_position_embeddings",
+        "rope_theta",
+        "num_experts",
+        "num_experts_per_tok",
+        "moe_intermediate_size",
+        "tie_word_embeddings",
+    )
+
+    def init_with_bailing_vl_config(self, model_config, infer_engine_config, rank_info):
+        text_config = getattr(model_config, "text_config", None)
+        model_type = getattr(model_config, "model_type", "")
+        class_name = type(model_config).__name__
+        if text_config is not None and (
+            model_type == "bailing_moe_v3_vl" or class_name == "BailingMoeV3VLConfig"
+        ):
+            for field in language_fields:
+                if not hasattr(model_config, field) and hasattr(text_config, field):
+                    setattr(model_config, field, getattr(text_config, field))
+        return original_init(self, model_config, infer_engine_config, rank_info)
+
+    init_with_bailing_vl_config._areal_bailing_vl_patch = True
+    SGlangToHFWeightConverter.__init__ = init_with_bailing_vl_config
+
+
+def _patch_meta_resolver_for_vlm():
+    import awex
+
+    _orig_init = awex.meta.meta_resolver.ParamMetaResolver.__init__
+
+    def init_for_vlm(self, hf_config):
+        text_config = getattr(hf_config, "text_config", None)
+        model_type = getattr(hf_config, "model_type", "")
+        class_name = type(hf_config).__name__
+        if text_config is not None and (
+            model_type == "bailing_moe_v3_vl" or class_name == "BailingMoeV3VLConfig"
+        ):
+            for field in (
+                "vocab_size",
+                "hidden_size",
+                "intermediate_size",
+                "num_hidden_layers",
+                "num_attention_heads",
+                "num_key_value_heads",
+                "head_dim",
+                "attention_dropout",
+                "max_position_embeddings",
+                "rope_theta",
+                "num_experts",
+                "num_experts_per_tok",
+                "moe_intermediate_size",
+                "tie_word_embeddings",
+            ):
+                if not hasattr(hf_config, field) and hasattr(text_config, field):
+                    setattr(hf_config, field, getattr(text_config, field))
+        _orig_init(self, hf_config)
+
+    awex.meta.meta_resolver.ParamMetaResolver.__init__ = init_for_vlm
+
+
 def _import_model_configs():
     model_arch_name_to_config = {}
     package_name = "areal.engine.models"
@@ -435,4 +514,6 @@ def patch_awex():
     _patch_nccl_comm()
     _patch_colocate_reader()
     _patch_colocate_writer()
+    _patch_meta_resolver_for_vlm()
+    _patch_vllm_converter_config()
     _patch_gpu_sub_command()
