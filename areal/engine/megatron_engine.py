@@ -1569,12 +1569,10 @@ class MegatronEngine(TrainEngine):
                 mb_input.padded_mb,
                 gather_cp_output=not cp_local,
                 is_vision_model=(
-                    (self.is_vision_model or is_bailing_vl)
-                    and not text_only_bailing_vl
+                    (self.is_vision_model or is_bailing_vl) and not text_only_bailing_vl
                 ),
                 use_padded_seq=(
-                    (self.use_padded_seq or is_bailing_vl)
-                    and not text_only_bailing_vl
+                    (self.use_padded_seq or is_bailing_vl) and not text_only_bailing_vl
                 ),
                 use_model_packed_seq=(
                     (self.use_model_packed_seq or is_bailing_vl)
@@ -3459,6 +3457,7 @@ class MegatronEngine(TrainEngine):
             with patch_torch_all_gather_object():
                 if self.config.use_merged_lora:
                     from areal.models.mcore.hf_save import save_lora_adapters_to_hf
+
                     save_lora_adapters_to_hf(
                         models=self.model,
                         output_dir=path,
@@ -3509,11 +3508,39 @@ class MegatronEngine(TrainEngine):
             if processor is not None:
                 processor.save_pretrained(path)
             if self._mtp_head_dropped and not self.config.use_lora:
-                if self._frozen_mtp_state is None:
-                    raise ValueError(
-                        "Full HF export requires frozen MTP state from a loaded checkpoint"
-                    )
-                self._frozen_mtp_state.export(path)
+                is_bailing_v3_mbridge = self.bridge_cls == "mbridge" and isinstance(
+                    self.bridge, BailingV3Bridge
+                )
+                if not is_bailing_v3_mbridge:
+                    if self._frozen_mtp_state is None:
+                        raise ValueError(
+                            "Full HF export requires frozen MTP state from a loaded checkpoint"
+                        )
+                    self._frozen_mtp_state.export(path)
+                else:
+                    # Bailing V3 mbridge trains without the MTP head. Preserve
+                    # the original frozen head when the source checkpoint contains it.
+                    # Some Ling checkpoints retain MTP config metadata but contain
+                    # no MTP tensors; those checkpoints export without synthesizing one.
+                    frozen_mtp = self._frozen_mtp_state
+                    if frozen_mtp is None:
+                        from areal.engine.megatron_utils.frozen_mtp import (
+                            FrozenMTPState,
+                        )
+
+                        try:
+                            frozen_mtp = FrozenMTPState.load(
+                                base_model_path or self.config.path
+                            )
+                        except ValueError as exc:
+                            if "No frozen MTP weights found" not in str(exc):
+                                raise
+                            self.logger.warning(
+                                "Bailing V3 source checkpoint advertises MTP metadata "
+                                "but has no MTP tensors; exporting without MTP weights."
+                            )
+                    if frozen_mtp is not None:
+                        frozen_mtp.export(path)
 
         self._run_hf_rank_zero(finish_export)
 
@@ -3639,6 +3666,7 @@ class MegatronEngine(TrainEngine):
             type(getattr(self, "bridge", None)).__name__ == "BailingV3VLBridge"
             or getattr(self.hf_config, "model_type", None) == "bailing_moe_v3_vl"
         )
+
         def _nonempty_vision_value(value: Any) -> bool:
             if value is None:
                 return False
