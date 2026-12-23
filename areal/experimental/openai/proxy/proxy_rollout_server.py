@@ -362,6 +362,13 @@ async def _run_multimodal_canary(client) -> None:
     Takes the client rather than reading the global: the global is published
     only once this returns, so nothing can open a session mid-probe.
     """
+    if os.getenv("AREAL_SKIP_MULTIMODAL_CANARY", "0").lower() in ("1", "true", "yes"):
+        logger.warning(
+            "Skipping multimodal exact-token canary because "
+            "AREAL_SKIP_MULTIMODAL_CANARY is enabled"
+        )
+        return
+
     if client is None or client.processor is None:
         return  # text-only deployment: nothing expands, nothing to verify
 
