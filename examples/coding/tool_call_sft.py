@@ -12,11 +12,14 @@ from numbers import Integral
 from pathlib import Path
 from typing import Any
 
+# Ling and GLM use different chat-template role markers. Ling markers are
+# ordinary token sequences, so we match token subsequences instead of requiring
+# one special token per role.
 ROLE_TOKENS = {
-    "system": "<|system|>",
-    "user": "<|user|>",
-    "assistant": "<|assistant|>",
-    "tool": "<|observation|>",
+    "system": ["<|system|>", "<role>SYSTEM</role>"],
+    "user": ["<|user|>", "<role>HUMAN</role>"],
+    "assistant": ["<|assistant|>", "<role>ASSISTANT</role>"],
+    "tool": ["<|observation|>", "<role>OBSERVATION</role>"],
 }
 
 
@@ -61,16 +64,6 @@ def tokenize_trajectory(
     """Mask by GLM role tokens, with strict checks against embedded role markers."""
     if max_length is not None and max_length <= 0:
         raise ValueError("max_length must be positive or null")
-    role_ids = {}
-    for role, marker in ROLE_TOKENS.items():
-        ids = tokenizer.encode(marker, add_special_tokens=False)
-        if len(ids) != 1 or ids[0] not in tokenizer.all_special_ids:
-            raise ValueError(f"Expected a GLM tokenizer with special token {marker}")
-        role_ids[ids[0]] = role
-    if len(role_ids) != len(ROLE_TOKENS):
-        raise ValueError("GLM role token IDs must be distinct")
-
-    # One full render avoids repeatedly tokenizing growing million-token prefixes.
     input_ids = tokenizer.apply_chat_template(
         record["messages"],
         tools=record.get("tools") or None,
@@ -79,14 +72,16 @@ def tokenize_trajectory(
         add_generation_prompt=False,
         clear_thinking=False,
     )
-    # Transformers versions and custom tokenizers differ in their return type.
     if isinstance(input_ids, Mapping):
         input_ids = input_ids["input_ids"]
     if hasattr(input_ids, "tolist"):
         input_ids = input_ids.tolist()
-    if isinstance(input_ids, (list, tuple)) and len(input_ids) == 1:
-        if isinstance(input_ids[0], (list, tuple)):
-            input_ids = input_ids[0]
+    if (
+        isinstance(input_ids, (list, tuple))
+        and len(input_ids) == 1
+        and isinstance(input_ids[0], (list, tuple))
+    ):
+        input_ids = input_ids[0]
     if not isinstance(input_ids, (list, tuple)) or not all(
         isinstance(token, Integral) and not isinstance(token, bool)
         for token in input_ids
@@ -94,14 +89,40 @@ def tokenize_trajectory(
         raise ValueError("Chat template must return one sequence of integer token IDs")
     input_ids = [int(token) for token in input_ids]
 
+    role_sequences = {}
+    for role, markers in ROLE_TOKENS.items():
+        sequences = []
+        for marker in markers:
+            ids = tokenizer.encode(marker, add_special_tokens=False)
+            if ids:
+                sequences.append(tuple(int(x) for x in ids))
+        if not sequences:
+            raise ValueError(f"Tokenizer has no usable role marker for {role}")
+        role_sequences[role] = sequences
+
+    observed = []
+    observed_spans = []
+    i = 0
+    while i < len(input_ids):
+        matches = []
+        for role, sequences in role_sequences.items():
+            for seq in sequences:
+                if tuple(input_ids[i : i + len(seq)]) == seq:
+                    matches.append((len(seq), role))
+        if matches:
+            length, role = max(matches)
+            observed.append(role)
+            observed_spans.append((i, i + length, role))
+            i += length
+        else:
+            i += 1
+
     expected = []
     for message in record["messages"]:
         role = message["role"]
-        # GLM groups consecutive tool responses under one observation marker.
         if role != "tool" or not expected or expected[-1] != "tool":
             expected.append(role)
-    observed = [role_ids[token] for token in input_ids if token in role_ids]
-    # Some installed templates emit an observation header for every tool result.
+
     ungrouped = [message["role"] for message in record["messages"]]
 
     def matches(roles: list[str]) -> bool:
@@ -113,23 +134,7 @@ def tokenize_trajectory(
         )
 
     if not matches(expected) and not matches(ungrouped):
-        # Report structure only, never the potentially sensitive message contents.
         embedded = []
-        for index, message in enumerate(record["messages"]):
-            serialized = json.dumps(message, ensure_ascii=False)
-            for marker in ROLE_TOKENS.values():
-                if marker in serialized:
-                    embedded.append(f"messages[{index}] contains {marker}")
-                    if len(embedded) >= 5:
-                        break
-            if len(embedded) >= 5:
-                break
-        tool_text = json.dumps(record.get("tools", []), ensure_ascii=False)
-        embedded.extend(
-            f"tools contains {marker}"
-            for marker in ROLE_TOKENS.values()
-            if marker in tool_text
-        )
         expected_body = list(expected)
         observed_body = list(observed)
         while expected_body and expected_body[0] == "system":
@@ -160,12 +165,18 @@ def tokenize_trajectory(
 
     loss_mask = []
     supervise = False
-    for token in input_ids:
-        if token in role_ids:
-            supervise = role_ids[token] == "assistant"
-            loss_mask.append(0)
+    span_by_start = {start: (end, role) for start, end, role in observed_spans}
+    i = 0
+    while i < len(input_ids):
+        span = span_by_start.get(i)
+        if span is not None:
+            end, role = span
+            loss_mask.extend([0] * (end - i))
+            supervise = role == "assistant"
+            i = end
         else:
             loss_mask.append(int(supervise))
+            i += 1
     # Validate full role boundaries before applying the same prefix to both arrays.
     if max_length is not None:
         input_ids = input_ids[:max_length]
