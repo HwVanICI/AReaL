@@ -34,6 +34,18 @@ from areal.utils.logging import getLogger
 logger = getLogger("VLLMWorkerExtension")
 
 
+def _apply_ascend_patch_awex():
+    try:
+        from areal.engine.patch_awex import patch_awex
+
+        patch_awex()
+    except ImportError as exc:
+        logger.warning("AWEX integration unavailable: %s", exc)
+
+
+_apply_ascend_patch_awex()
+
+
 def undo_moe_postprocess_for_reload(model):
     if getattr(current_platform, "device_type", None) != "npu":
         return
