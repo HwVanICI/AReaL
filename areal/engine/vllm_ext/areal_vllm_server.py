@@ -54,6 +54,21 @@ _generation_run_event = asyncio.Event()
 _generation_run_event.set()  # Initially not paused
 
 
+def _apply_ascend_patch_awex():
+    try:
+        from awex.vllm_plugin import register_awex_routes
+
+        register_awex_routes()
+        from areal.engine.patch_awex import patch_awex
+
+        patch_awex()
+    except ImportError as exc:
+        logger.warning("AWEX integration unavailable: %s", exc)
+
+
+_apply_ascend_patch_awex()
+
+
 class UpdateWeightsRequest(OpenAIBaseModel):
     # The model path with the new weights
     model_path: str
@@ -442,6 +457,12 @@ if __name__ == "__main__":
             )
         app.router.routes = [r for r in app.router.routes if r not in replaced]
         app.include_router(router)
+        try:
+            from awex.vllm_plugin import router as _awex_router
+
+            app.include_router(_awex_router)
+        except ImportError:
+            pass
         return app
 
     # Patch build_app so run_server uses our version
