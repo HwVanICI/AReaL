@@ -30,7 +30,7 @@ from areal.utils import logging
 from areal.utils.hf_utils import (
     HF_MODEL_ASSET_FILES,
     copy_hf_model_assets,
-    finalize_hf_export,
+    finalize_mbridge_export,
 )
 
 logger = logging.getLogger("HFSaver")
@@ -787,9 +787,8 @@ def save_weights_to_hf_with_mbridge_fast(
     total_n_shards = sum(pp_stage_non_expert_shards) + sum(pp_stage_expert_shards)
     output_filename = "model" + "-{shard:05d}" + f"-of-{total_n_shards:05d}.safetensors"
     bin_index = {}
-    bin_index["metadata"] = dict(
-        total_size=sum(non_expert_param_size) + sum(expert_param_size)
-    )
+    bin_index["metadata"] = {}
+    local_saved_bytes = 0
     bin_index["weight_map"] = {}
     weight_map = {}
 
@@ -873,6 +872,7 @@ def save_weights_to_hf_with_mbridge_fast(
             shard,
             os.path.join(weights_path, output_filename.format(shard=shard_idx + 1)),
         )
+        return sum(t.numel() * t.element_size() for t in shard.values())
 
     # Multi-threaded save.
     _max_workers = max_workers
@@ -884,9 +884,8 @@ def save_weights_to_hf_with_mbridge_fast(
             _save_one_shard,
             list(enumerate(shards[local_start : local_start + n_shards_per_gpu])),
         )
-        # consume the result
-        for _ in results:
-            pass
+        # Count only successfully written shards, excluding TP/DP replicas.
+        local_saved_bytes += sum(results)
     # organize metadata
     for i, shard in enumerate(shards):
         shard_idx = shard_offset + i
@@ -992,6 +991,7 @@ def save_weights_to_hf_with_mbridge_fast(
                 shard,
                 os.path.join(weights_path, output_filename.format(shard=shard_idx + 1)),
             )
+            return sum(t.numel() * t.element_size() for t in shard.values())
 
         if write_shards:
             _max_workers = max_workers
@@ -1005,9 +1005,7 @@ def save_weights_to_hf_with_mbridge_fast(
                         enumerate(shards[local_start : local_start + n_shards_per_gpu])
                     ),
                 )
-                # consume the result
-                for _ in results:
-                    pass
+                local_saved_bytes += sum(results)
         # organize metadata
         for i, shard in enumerate(shards):
             shard_idx = shard_offset + i
@@ -1023,12 +1021,18 @@ def save_weights_to_hf_with_mbridge_fast(
         for wm in weight_map_list:
             bin_index["weight_map"].update(wm)
 
-    # 7. save metadata
+    # 7. Sum actual exported bytes across disjoint shard writers. Local model
+    # estimates omit other PP/EP ranks and may use pre-conversion dtypes.
+    total_saved_bytes = torch.tensor(
+        local_saved_bytes, dtype=torch.int64, device=device
+    )
+    dist.all_reduce(total_saved_bytes, op=dist.ReduceOp.SUM, group=dist.group.WORLD)
+    bin_index["metadata"]["total_size"] = int(total_saved_bytes.item())
     if dist.get_rank() == 0:
         with open(os.path.join(weights_path, "model.safetensors.index.json"), "w") as f:
             json.dump(bin_index, f, indent=4)
-        finalize_hf_export(
-            bridge.hf_config,
+        finalize_mbridge_export(
+            bridge,
             weights_path,
             source_model_path=base_model_path,
         )
