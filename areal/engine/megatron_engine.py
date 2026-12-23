@@ -160,7 +160,7 @@ from areal.utils.data import (
 )
 from areal.utils.functional import gather_logprobs, gather_logprobs_entropy
 from areal.utils.hf_utils import (
-    finalize_hf_export,
+    finalize_mbridge_export,
     load_hf_config_snapshot,
     load_hf_processor_and_tokenizer,
     load_hf_tokenizer,
@@ -3500,8 +3500,8 @@ class MegatronEngine(TrainEngine):
                 and not self.config.is_critic
                 and dist.get_rank() == 0
             ):
-                finalize_hf_export(
-                    self.bridge.hf_config,
+                finalize_mbridge_export(
+                    self.bridge,
                     path,
                     source_model_path=base_model_path,
                     source_config=source_config,
