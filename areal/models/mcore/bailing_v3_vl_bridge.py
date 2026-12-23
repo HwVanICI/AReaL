@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 """AReAL mbridge adapter for the native Ling 3.2 VL checkpoint.
 
 The language stack is the existing Bailing V3 bridge (KDA + gated MLA + MoE).
@@ -5,15 +7,17 @@ The VL wrapper keeps the original HF vision module and projector names so the
 unmodified Ling checkpoint can be loaded without changing config.json.
 """
 
-from typing import Callable, Optional
+import importlib
+import shutil
+import sys
+from collections.abc import Callable
+from copy import deepcopy
+from pathlib import Path
 
 import torch
+from mbridge.core import register_model
 from megatron.core.models.gpt.gpt_model import GPTModel
 from megatron.core.transformer import MegatronModule
-import importlib
-import sys
-
-from mbridge.core import register_model
 from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
 from areal.models.mcore.bailing_v3_bridge import BailingV3Bridge
@@ -83,7 +87,9 @@ class BailingV3VLModel(MegatronModule):
             self.linear_proj = torch.nn.Sequential(
                 torch.nn.Linear(vision_out, language_config.hidden_size, bias=True),
                 torch.nn.GELU(),
-                torch.nn.Linear(language_config.hidden_size, language_config.hidden_size, bias=True),
+                torch.nn.Linear(
+                    language_config.hidden_size, language_config.hidden_size, bias=True
+                ),
             )
 
         if language_model is None:
@@ -206,13 +212,57 @@ class BailingV3VLBridge(BailingV3Bridge):
         # The existing BailingV3Bridge expects the language config directly.
         return text_config
 
+    def finalize_hf_export(
+        self, save_directory, *, source_model_path=None, source_config=None
+    ) -> None:
+        """Export the complete VL config and the native processor dependencies."""
+        from areal.utils.hf_utils import finalize_hf_export
+
+        # hf_config is intentionally the language config during training.
+        # Saving it alone would turn the VL checkpoint into a text checkpoint.
+        export_config = deepcopy(self.vl_config)
+        # Ling's language config inherits an empty class-level model_type.
+        # A nested PretrainedConfig.to_dict() would discard its runtime value.
+        text_config = self.hf_config.to_dict()
+        if getattr(self.hf_config, "model_type", None):
+            text_config["model_type"] = self.hf_config.model_type
+        export_config.text_config = text_config
+        source_model_path = source_model_path or getattr(
+            self.vl_config, "_name_or_path", None
+        )
+        finalize_hf_export(
+            export_config,
+            save_directory,
+            source_model_path=source_model_path,
+            source_config=source_config or None,
+        )
+        if not source_model_path:
+            return
+        source = Path(source_model_path)
+        destination = Path(save_directory)
+        if not source.is_dir() or source.resolve() == destination.resolve():
+            return
+
+        # Ling's processor imports sibling bailingmm_utils modules. The
+        # generic HF asset copier only covers language-model remote code.
+        processor_assets = (
+            "preprocessor_config.json",
+            "processor_config.json",
+            "video_preprocessor_config.json",
+        )
+        for asset in source.iterdir():
+            if asset.is_file() and (
+                asset.suffix == ".py" or asset.name in processor_assets
+            ):
+                shutil.copy2(asset, destination / asset.name)
+
     def _get_gptmodel_args(self):
         return super()._get_gptmodel_args()
 
     def _model_provider(
         self, post_model_creation_callbacks: list[Callable[[torch.nn.Module], None]]
     ):
-        def provider(pre_process, post_process, vp_stage: Optional[int] = None):
+        def provider(pre_process, post_process, vp_stage: int | None = None):
             if vp_stage is not None:
                 raise ValueError("Ling V3 VL does not support virtual pipeline stages")
             text_provider = super(BailingV3VLBridge, self)._model_provider([])
@@ -243,7 +293,9 @@ class BailingV3VLBridge(BailingV3Bridge):
 
     def _weight_name_mapping_mcore_to_hf(self, name: str) -> list[str]:
         if name.startswith("language_model."):
-            return super()._weight_name_mapping_mcore_to_hf(name[len("language_model.") :])
+            return super()._weight_name_mapping_mcore_to_hf(
+                name[len("language_model.") :]
+            )
         if name.startswith("vision_model."):
             return ["model.visual." + name[len("vision_model.") :]]
         if name.startswith("linear_proj."):
