@@ -177,6 +177,30 @@ def finalize_hf_export(
     )
 
 
+def finalize_mbridge_export(
+    bridge: Any,
+    save_directory: str | os.PathLike[str],
+    *,
+    source_model_path: str | os.PathLike[str] | None = None,
+    source_config: Mapping[str, Any] | None = None,
+) -> None:
+    """Let a composite-model bridge export its full config and custom assets."""
+    finalize = getattr(bridge, "finalize_hf_export", None)
+    if finalize is None:
+        finalize_hf_export(
+            bridge.hf_config,
+            save_directory,
+            source_model_path=source_model_path,
+            source_config=source_config,
+        )
+    else:
+        finalize(
+            save_directory,
+            source_model_path=source_model_path,
+            source_config=source_config,
+        )
+
+
 def load_hf_config_snapshot(
     source_model_path: str | os.PathLike[str] | None,
 ) -> dict[str, Any]:

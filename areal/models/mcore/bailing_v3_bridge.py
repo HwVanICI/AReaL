@@ -386,9 +386,15 @@ class BailingV3Bridge(LLMBridge):
         return [torch.cat(c, dim=0).contiguous() for c in components]
 
     def _weight_to_hf_format(
-        self, mcore_weights_name: str, mcore_weights: torch.Tensor
+        self,
+        mcore_weights_name: str,
+        mcore_weights: torch.Tensor,
+        keep_stacked_experts: bool = True,
     ) -> tuple[list[str], list[torch.Tensor]]:
         """Convert mcore weights to HF format, splitting KDA fused in_proj / conv1d."""
+        # Bailing exports per-expert HF tensors. Accept the native mbridge
+        # exporter option without changing that checkpoint layout.
+        del keep_stacked_experts
         hf_names = self._weight_name_mapping_mcore_to_hf(mcore_weights_name)
         if "self_attention.in_proj.weight" in mcore_weights_name:
             comps = self._deinterleave_and_split(
@@ -401,4 +407,10 @@ class BailingV3Bridge(LLMBridge):
                 mcore_weights, self._kda_split_sections("conv1d")
             )
             return hf_names, comps
+        if mcore_weights_name.endswith(
+            (".self_attention.A_log", ".self_attention.dt_bias")
+        ):
+            # Match the original checkpoint and Bailing AWEX inference dtype.
+            # Casting the export tensor leaves the training parameter unchanged.
+            return hf_names, [mcore_weights.float()]
         return super()._weight_to_hf_format(mcore_weights_name, mcore_weights)

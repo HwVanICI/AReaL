@@ -8,8 +8,11 @@ unmodified Ling checkpoint can be loaded without changing config.json.
 """
 
 import importlib
+import shutil
 import sys
 from collections.abc import Callable
+from copy import deepcopy
+from pathlib import Path
 
 import torch
 from mbridge.core import register_model
@@ -208,6 +211,50 @@ class BailingV3VLBridge(BailingV3Bridge):
         text_config = self.hf_config.text_config
         # The existing BailingV3Bridge expects the language config directly.
         return text_config
+
+    def finalize_hf_export(
+        self, save_directory, *, source_model_path=None, source_config=None
+    ) -> None:
+        """Export the complete VL config and the native processor dependencies."""
+        from areal.utils.hf_utils import finalize_hf_export
+
+        # hf_config is intentionally the language config during training.
+        # Saving it alone would turn the VL checkpoint into a text checkpoint.
+        export_config = deepcopy(self.vl_config)
+        # Ling's language config inherits an empty class-level model_type.
+        # A nested PretrainedConfig.to_dict() would discard its runtime value.
+        text_config = self.hf_config.to_dict()
+        if getattr(self.hf_config, "model_type", None):
+            text_config["model_type"] = self.hf_config.model_type
+        export_config.text_config = text_config
+        source_model_path = source_model_path or getattr(
+            self.vl_config, "_name_or_path", None
+        )
+        finalize_hf_export(
+            export_config,
+            save_directory,
+            source_model_path=source_model_path,
+            source_config=source_config or None,
+        )
+        if not source_model_path:
+            return
+        source = Path(source_model_path)
+        destination = Path(save_directory)
+        if not source.is_dir() or source.resolve() == destination.resolve():
+            return
+
+        # Ling's processor imports sibling bailingmm_utils modules. The
+        # generic HF asset copier only covers language-model remote code.
+        processor_assets = (
+            "preprocessor_config.json",
+            "processor_config.json",
+            "video_preprocessor_config.json",
+        )
+        for asset in source.iterdir():
+            if asset.is_file() and (
+                asset.suffix == ".py" or asset.name in processor_assets
+            ):
+                shutil.copy2(asset, destination / asset.name)
 
     def _get_gptmodel_args(self):
         return super()._get_gptmodel_args()

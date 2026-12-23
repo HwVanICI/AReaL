@@ -14,10 +14,12 @@ Assumptions:
 """
 
 import base64
+import copyreg
 import enum
 import importlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -421,6 +423,17 @@ class SerializedTokenizer(BaseModel):
         raise ValueError(msg)
 
 
+def _restore_bailing_processor(payload: dict[str, Any]) -> Any:
+    """Reconstruct a Bailing processor without importing the sender's temp module."""
+    return SerializedProcessor.model_validate(payload).to_processor()
+
+
+def _reduce_bailing_processor(processor: Any) -> tuple:
+    """Archive current processor state for a cross-process pickle round trip."""
+    payload = SerializedProcessor.from_processor(processor).model_dump()
+    return _restore_bailing_processor, (payload,)
+
+
 class SerializedProcessor(BaseModel):
     """Pydantic model for serialized Hugging Face processors.
 
@@ -466,7 +479,34 @@ class SerializedProcessor(BaseModel):
         with tempfile.TemporaryDirectory() as tmpdir:
             with zipfile.ZipFile(zip_buffer) as zf:
                 zf.extractall(tmpdir)
-            processor = AutoProcessor.from_pretrained(tmpdir)
+            # Ling's Bailing processor was already loaded with remote-code
+            # trust by the trainer. Preserve that behavior only for its exact
+            # archived class/module; other processors keep the default loader.
+            load_kwargs = {}
+            for filename in ("processor_config.json", "preprocessor_config.json"):
+                config_path = os.path.join(tmpdir, filename)
+                if not os.path.isfile(config_path):
+                    continue
+                with open(config_path) as f:
+                    processor_config = json.load(f)
+                if (
+                    processor_config.get("processor_class") == "BailingMM2Processor"
+                    and isinstance(processor_config.get("auto_map"), dict)
+                    and processor_config["auto_map"].get("AutoProcessor")
+                    == "processing_bailingmm2.BailingMM2Processor"
+                ):
+                    load_kwargs = {
+                        "trust_remote_code": True,
+                        "local_files_only": True,
+                    }
+                break
+            processor = AutoProcessor.from_pretrained(tmpdir, **load_kwargs)
+            if load_kwargs.get("trust_remote_code"):
+                # The engine guard subsequently pickles this object for a
+                # distributed broadcast. Other ranks cannot import this
+                # process's transformers_modules.tmp* class. Send the files
+                # instead, and reconstruct the processor on each receiver.
+                copyreg.pickle(type(processor), _reduce_bailing_processor)
 
         if hasattr(processor, "name_or_path"):
             processor.name_or_path = self.name_or_path
