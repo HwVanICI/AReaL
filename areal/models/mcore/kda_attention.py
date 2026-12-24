@@ -76,7 +76,12 @@ except ImportError:  # pragma: no cover - not present in upstream megatron-core
 
 # fla / causal-conv1d kernels (optional import; required at runtime for KDA).
 try:
-    from fla.modules.l2norm import l2_norm as l2norm
+    try:
+        from fla.modules.norm.l2norm import l2_norm as l2norm
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("fla.modules.norm", "fla.modules.norm.l2norm"):
+            raise
+        from fla.modules.l2norm import l2_norm as l2norm
     from fla.ops.kda import chunk_kda, fused_recurrent_kda
 
     HAVE_FLA = True
