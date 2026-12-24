@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+from copy import deepcopy
 
+from areal.engine.patch_awex import normalize_bailing_awex_config
 from areal.utils import logging
 
 logger = logging.getLogger(__name__)
@@ -28,6 +30,37 @@ class AwexMegatronWriterAdapter:
         self.weights_exchange_writer = None
 
         self.hf_config = engine.hf_config
+        # The VL bridge exposes its text config to the training engine, but
+        # AWEX transfers the entire wrapper (language, vision and projector).
+        # Select the outer architecture on a private copy; do not change the
+        # engine's text config or the checkpoint.
+        outer_config = getattr(getattr(engine, "bridge", None), "vl_config", None)
+        if getattr(outer_config, "model_type", None) == "bailing_moe_v3_vl":
+            self.hf_config = deepcopy(outer_config)
+            self.hf_config.architectures = ["BailingMoeV3VLForConditionalGeneration"]
+            self.hf_config.num_hidden_layers = (
+                self.hf_config.text_config.num_hidden_layers
+            )
+            logger.info(
+                "AWEX uses BailingMoeV3VLForConditionalGeneration metadata "
+                "for the full language, vision and projector model."
+            )
+        # AWEX assumes architectures[0] is present, but Bailing VL's
+        # nested text config can leave it unset in the training-side config.
+        # Normalize the metadata here without changing checkpoint files.
+        if not getattr(self.hf_config, "architectures", None):
+            model_type = getattr(self.hf_config, "model_type", "")
+            config_name = type(self.hf_config).__name__
+            if (
+                model_type == "bailing_moe_v3_vl"
+                or config_name == "BailingMoeV3VLConfig"
+            ):
+                self.hf_config.architectures = [
+                    "BailingMoeV3VLForConditionalGeneration"
+                ]
+            elif model_type == "bailing_moe_v3" or config_name == "BailingMoeV3Config":
+                self.hf_config.architectures = ["BailingMoeV3ForCausalLM"]
+        self.hf_config = normalize_bailing_awex_config(self.hf_config)
         self.model = engine.model
         self.engine_name = "mcore"
         self.global_step = -1
