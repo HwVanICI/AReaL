@@ -3542,8 +3542,8 @@ class MegatronEngine(TrainEngine):
                             if "No frozen MTP weights found" not in str(exc):
                                 raise
                             self.logger.warning(
-                                "Bailing V3 source checkpoint advertises MTP metadata "
-                                "but has no MTP tensors; exporting without MTP weights."
+                                "Bailing V3 source checkpoint has no MTP tensors; "
+                                "exporting without MTP weights."
                             )
                     if frozen_mtp is not None:
                         frozen_mtp.export(path)
@@ -3564,6 +3564,9 @@ class MegatronEngine(TrainEngine):
         if is_bailing_v3_mbridge:
             if getattr(self.mcore_config, "enable_mtp", False):
                 return False
+            # Ling Flash omits the MTP count. Probe the source weights at export.
+            if not self.config.init_from_scratch:
+                return True
         elif getattr(self.mcore_config, "enable_mtp_training", False):
             return False
         text_config = getattr(self.hf_config, "text_config", self.hf_config)

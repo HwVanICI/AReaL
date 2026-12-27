@@ -165,6 +165,69 @@ def test_frozen_mixed_shard_retains_trained_backbone(tmp_path):
     assert tensors["model.weight"].sum() == 2
 
 
+@pytest.mark.parametrize(
+    ("model_type", "metadata", "head"),
+    [
+        (
+            "bailing_moe_v3_vl",
+            {"num_nextn_predict_layers": 1},
+            "model.layers.2.eh_proj.weight",
+        ),
+        ("bailing_moe_v3_vl", {}, "model.layers.2.eh_proj.weight"),
+        ("qwen3_5_moe", {"mtp_num_hidden_layers": 1}, "mtp.fc.weight"),
+    ],
+)
+def test_frozen_mtp_roundtrip(tmp_path, model_type, metadata, head):
+    """Check Ling appended layers and Qwen3.5 named weights in mixed shards."""
+    src, out = tmp_path / "src", tmp_path / "out"
+    text = {"num_hidden_layers": 2, **metadata}
+    for path in (src, out):
+        path.mkdir()
+        (path / "config.json").write_text(
+            json.dumps({"model_type": model_type, "text_config": text})
+        )
+    mtp = {head: torch.ones(2, dtype=torch.bfloat16)}
+    mixed = {"lm_head.weight": torch.zeros(2), "model.layers.20.weight": torch.zeros(2)}
+    save_file({**mixed, **mtp}, src / "model.safetensors")
+    trained = {"lm_head.weight": torch.ones(2)}
+    save_file(trained, out / "trained.safetensors")
+
+    FrozenMTPState.load(str(src)).export(str(out))
+    validate_mtp_checkpoint(str(out))
+    torch.testing.assert_close(read_all(out), {**trained, **mtp}, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("scratch", "enabled", "expected"),
+    [(False, False, True), (True, False, False), (False, True, False)],
+)
+def test_bailing_mtp_export_without_count(scratch, enabled, expected):
+    """Only frozen pretrained heads need a source check when the count is absent."""
+    dropped = _load_function(
+        "areal/engine/megatron_engine.py",
+        "_mtp_head_dropped",
+        {"BailingV3Bridge": SimpleNamespace},
+    )
+    engine = SimpleNamespace(
+        bridge_cls="mbridge",
+        bridge=SimpleNamespace(),
+        config=SimpleNamespace(init_from_scratch=scratch),
+        mcore_config=SimpleNamespace(enable_mtp=enabled),
+        hf_config=SimpleNamespace(),
+    )
+    assert dropped.fget(engine) is expected
+
+
+def test_bailing_extra_layer_without_eh_proj_is_not_mtp(tmp_path):
+    (tmp_path / "config.json").write_text(
+        '{"model_type":"bailing_moe_v3_vl","text_config":{"num_hidden_layers":2}}'
+    )
+    weights = {"model.layers.2.attention.dense.weight_scale_inv": torch.ones(1)}
+    save_file(weights, tmp_path / "model.safetensors")
+    with pytest.raises(ValueError, match="No frozen MTP weights"):
+        FrozenMTPState.load(str(tmp_path))
+
+
 def test_frozen_missing_declared_tensor_rejected(tmp_path):
     checkpoint(tmp_path / "src", 1.0)
     (tmp_path / "src/model.safetensors.index.json").write_text(

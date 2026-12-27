@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import struct
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,21 @@ _MTP_COUNTS = ("mtp_num_hidden_layers", "num_nextn_predict_layers")
 
 def is_mtp_key(name: str) -> bool:
     return any(part == "mtp" or part.startswith("nextn") for part in name.split("."))
+
+
+def _bailing_v3_mtp_keys(root: Path, names: Collection[str]) -> list[str]:
+    """Ling Flash omits the MTP count. Each appended head has an eh_proj."""
+    path = root / "config.json"
+    config = json.loads(path.read_text()) if path.exists() else {}
+    if config.get("model_type") not in ("bailing_moe_v3", "bailing_moe_v3_vl"):
+        return []
+
+    start = config.get("text_config", config)["num_hidden_layers"]
+    end = start
+    while f"model.layers.{end}.eh_proj.weight" in names:
+        end += 1
+    prefixes = tuple(f"model.layers.{i}." for i in range(start, end))
+    return [name for name in names if name.startswith(prefixes)]
 
 
 def _read_safetensors_header(path: Path) -> dict[str, Any]:
@@ -42,6 +58,9 @@ def read_mtp_tensors(source: str) -> dict[str, dict[str, torch.Tensor]]:
     for name, filename in weight_map.items():
         if is_mtp_key(name):
             shards.setdefault(filename, []).append(name)
+    if not shards:
+        for name in _bailing_v3_mtp_keys(root, weight_map):
+            shards.setdefault(weight_map[name], []).append(name)
     result = {}
     for filename, names in shards.items():
         with safe_open(root / filename, framework="pt", device="cpu") as f:
@@ -78,7 +97,9 @@ def validate_mtp_checkpoint(source: str) -> None:
     else:
         with safe_open(root / "model.safetensors", framework="pt", device="cpu") as f:
             names = f.keys()
-    if not any(is_mtp_key(name) for name in names):
+    if not any(is_mtp_key(name) for name in names) and not _bailing_v3_mtp_keys(
+        root, names
+    ):
         raise ValueError(f"No MTP weights found in {source}")
 
 
