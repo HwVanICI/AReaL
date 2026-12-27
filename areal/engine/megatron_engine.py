@@ -1549,8 +1549,25 @@ class MegatronEngine(TrainEngine):
                 )
                 for key in mb_input.padded_mb
             )
+            is_bailing_vl = (
+                type(getattr(self, "bridge", None)).__name__ == "BailingV3VLBridge"
+                or getattr(self.hf_config, "model_type", None) == "bailing_moe_v3_vl"
+            )
+            if is_bailing_vl:
+                # Text-only Ling batches use the native packed GPT layout.
+                is_vision_model = has_vision_inputs
+                use_padded_seq = has_vision_inputs
+                use_model_packed_seq = has_vision_inputs
+            else:
+                is_vision_model = self.is_vision_model
+                use_padded_seq = self.use_padded_seq
+                use_model_packed_seq = self.use_model_packed_seq
+
             if use_chunked_lm_head and not _supports_chunked_lm_head_layout(
                 model_type=self.hf_config.model_type,
+                is_vision_model=is_vision_model,
+                use_padded_seq=use_padded_seq,
+                use_model_packed_seq=use_model_packed_seq,
                 has_vision_inputs=has_vision_inputs,
             ):
                 raise NotImplementedError(
@@ -1559,25 +1576,13 @@ class MegatronEngine(TrainEngine):
                     "THD is supported"
                 )
 
-            is_bailing_vl = (
-                type(getattr(self, "bridge", None)).__name__ == "BailingV3VLBridge"
-                or getattr(self.hf_config, "model_type", None) == "bailing_moe_v3_vl"
-            )
-            text_only_bailing_vl = is_bailing_vl and not has_vision_inputs
             output = packed_context_parallel_forward(
                 model,
                 mb_input.padded_mb,
                 gather_cp_output=not cp_local,
-                is_vision_model=(
-                    (self.is_vision_model or is_bailing_vl) and not text_only_bailing_vl
-                ),
-                use_padded_seq=(
-                    (self.use_padded_seq or is_bailing_vl) and not text_only_bailing_vl
-                ),
-                use_model_packed_seq=(
-                    (self.use_model_packed_seq or is_bailing_vl)
-                    and not text_only_bailing_vl
-                ),
+                is_vision_model=is_vision_model,
+                use_padded_seq=use_padded_seq,
+                use_model_packed_seq=use_model_packed_seq,
                 fp32_output=_float16_wrapper_fp32_output(
                     self.mcore_config.enable_chunked_logits,
                     self.dtype,
@@ -1586,7 +1591,7 @@ class MegatronEngine(TrainEngine):
             )
 
             if use_chunked_lm_head:
-                padded_lm_head = self.use_padded_seq and cu_seqlens is not None
+                padded_lm_head = use_padded_seq and cu_seqlens is not None
                 if padded_lm_head:
                     labels = _padded_lm_head_labels(
                         mb_input.padded_mb["input_ids"],
